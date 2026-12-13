@@ -34,7 +34,7 @@ const VISITOR_FLAG = "pf_seen_links";
  */
 function track(payload: Record<string, unknown>): void {
   try {
-    void fetch("/api/links/track", {
+    void fetch("/api/links/event", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

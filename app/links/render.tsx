@@ -10,7 +10,7 @@ import type { RenderedLink } from "./links-client";
 export function renderChild(parentId: string, child: ChildLink): RenderedLink {
   const { Icon } = ICON_META[child.icon] ?? ICON_META.globe;
   return {
-    // The track endpoint accepts this composite form; see api/links/track.
+    // The event endpoint accepts this composite form; see api/links/event.
     id: `${parentId}:${child.id}`,
     label: child.label,
     description: child.description,
