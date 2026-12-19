@@ -73,6 +73,64 @@ Setup:
 No additional environment variables are required — it reuses the existing
 Supabase and admin credentials.
 
+## Short links API (/links/&lt;id&gt; for agents)
+
+`/links/<id>` shorteners (e.g. `/links/promptlaburo`) are hidden buttons in the
+Default list of the live links config (Supabase `link_config`). Besides
+`/admin/config`, they can be created by a single authenticated call, so agents
+(the CRM's `/new-post` flow, etc.) don't need the admin UI.
+
+**Setup (once):**
+
+1. Generate a long random token:
+   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+2. Netlify → Site configuration → Environment variables → Add `LINKS_API_TOKEN`
+   with that value (scope: Functions/runtime), then redeploy.
+   Unset/empty = the API answers 404 (off).
+3. Put the same `LINKS_API_TOKEN=...` in this repo's `.env.local` (gitignored)
+   for the local client.
+
+It writes through the same `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` and
+the same validation as the admin "Save" button; no other variables.
+
+**HTTP** (`Authorization: Bearer <LINKS_API_TOKEN>`):
+
+```
+POST /api/links
+{ "id": "laforja-x", "href": "https://…", "title"?: "Label", "hidden"?: true,
+  "list"?: "Default", "overwrite"?: false }
+→ 201 { "url": "https://flynnpedroa.engineer/links/laforja-x", "id", "href",
+        "title", "hidden", "list", "created": true }   (200 + "updated": true on overwrite)
+  400 invalid id/href · 401 bad token · 404 API off or unknown list
+  409 id taken (pass overwrite), id is a group or a list slug
+
+GET /api/links?id=<id>[&list=<slug>]     (or GET /api/links/<id>)
+→ 200 { "exists": true, "id", "href", "title", "hidden", "group", "list", "url" }
+  404 { "exists": false, ... }
+```
+
+`id`: lowercase letters, numbers, `-`, `_` (max 32). `href`: absolute
+`https://` URL. New links are hidden (`enabled: false`) with the `link` icon,
+appended to the end of the list. Overwrite keeps icon/color/stats and changes
+the href (and label if `title` is given).
+
+**MCP** — `.mcp.json` registers `portfolio-links` (`node scripts/links-mcp.mjs`)
+with tools `create_short_link {id, href, title?, overwrite?, hidden?, list?}`
+and `get_short_link {id, list?}`. From another repo, add the same entry with
+the absolute script path. Reads `PORTFOLIO_URL` (default
+`https://flynnpedroa.engineer`) and `LINKS_API_TOKEN` from the environment or
+this repo's `.env.local`.
+
+**CLI:**
+
+```
+node scripts/links-mcp.mjs create <id> <https-url> [--title "T"] [--overwrite] [--visible] [--list slug]
+node scripts/links-mcp.mjs get <id>
+```
+
+Prints the JSON response; exits 1 on errors (or when `get` finds nothing).
+Tests for the validation/merge logic: `npm test`.
+
 ## Contributing
 
 Contributions are welcome! To get involved, just push your code to the repo. Whether you're enhancing existing features or adding new ones, your efforts are greatly appreciated!
