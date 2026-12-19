@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "portfolio-links": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["scripts/links-mcp.mjs"]
+    }
+  }
+}
