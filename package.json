@@ -4,7 +4,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "node --experimental-strip-types --test \"tests/*.test.mjs\"",
+    "links": "node scripts/links-mcp.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

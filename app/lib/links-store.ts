@@ -386,6 +386,28 @@ export async function readConfig(): Promise<LinksConfig> {
   }
 }
 
+/**
+ * Like readConfig, but for read-modify-write callers (the short-link API):
+ * throws instead of falling back to defaults when Supabase fails, and reports
+ * the stored row's validation errors instead of silently dropping entries —
+ * writing that back would delete whatever was malformed.
+ */
+export async function readConfigForUpdate(): Promise<{
+  config: LinksConfig;
+  errors: string[];
+}> {
+  const { data, error } = await supabase()
+    .from(CONFIG_TABLE)
+    .select("data")
+    .eq("id", CONFIG_ID)
+    .maybeSingle();
+  if (error) throw new Error(describeError(error));
+
+  const raw = data?.data ?? null;
+  if (!raw) return { config: defaultConfig(), errors: [] };
+  return validateConfig(raw);
+}
+
 /** Throws on failure so the admin "Save" surfaces a real error, not a silent no-op. */
 export async function writeConfig(config: LinksConfig): Promise<void> {
   const { error } = await supabase()
