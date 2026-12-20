@@ -1,15 +1,15 @@
 import "server-only";
-import { supabase } from "./supabase";
+import { query } from "./db";
 
 /**
- * Counter storage for the /links page, backed by Supabase.
+ * Counter storage for the /links page, backed by Postgres.
  *
  * Writes append one row to `link_events` per visit/click (no locking, no race
- * conditions). Reads call the `link_metrics(from, to)` SQL function, which
- * returns one row per metric — 'visits', 'visitors', 'click:<id>' — so the
- * Stats dashboard keeps working against the same counter keys it always used.
+ * conditions). Reads run a single CTE over the window — one row per metric,
+ * keyed as 'visits', 'visitors', 'click:<id>' — matching the counter keys the
+ * Stats dashboard already uses, so nothing downstream had to change.
  *
- * See supabase/schema.sql for the tables and function.
+ * See supabase/schema.sql for the table definition.
  */
 
 export type Counters = Record<string, number>;
@@ -41,22 +41,16 @@ const dayStart = (day: string) => new Date(`${day}T00:00:00.000Z`);
 const nextDayStart = (day: string) => new Date(dayStart(day).getTime() + DAY_MS);
 
 /**
- * `list_id` is only sent for custom lists, so Default-list events keep
- * inserting fine on a database that hasn't run the list_id migration yet.
- */
-const listColumn = (listId?: string) => (listId ? { list_id: listId } : {});
-
-/**
  * Record a visit. `firstVisit` is true only the first time a given device loads
  * that page (deduped client-side). `listId` is set for custom lists. Never
  * throws — a metrics failure must not break the page.
  */
 export async function recordVisit(firstVisit: boolean, listId?: string): Promise<void> {
   try {
-    const { error } = await supabase()
-      .from("link_events")
-      .insert({ kind: "visit", first_visit: firstVisit, ...listColumn(listId) });
-    if (error) throw error;
+    await query(
+      "INSERT INTO link_events (kind, first_visit, list_id) VALUES ($1, $2, $3)",
+      ["visit", firstVisit, listId ?? null],
+    );
   } catch (error) {
     console.error("[metrics] failed to record visit:", error);
   }
@@ -65,10 +59,10 @@ export async function recordVisit(firstVisit: boolean, listId?: string): Promise
 /** Record a click on a link. Never throws — must not break the click. */
 export async function recordClick(linkId: string, listId?: string): Promise<void> {
   try {
-    const { error } = await supabase()
-      .from("link_events")
-      .insert({ kind: "click", link_id: linkId, ...listColumn(listId) });
-    if (error) throw error;
+    await query(
+      "INSERT INTO link_events (kind, link_id, list_id) VALUES ($1, $2, $3)",
+      ["click", linkId, listId ?? null],
+    );
   } catch (error) {
     console.error(`[metrics] failed to record click "${linkId}":`, error);
   }
@@ -82,6 +76,10 @@ export const DEFAULT_LIST = "default";
  * YYYY-MM-DD). Pass `from = null` for all time. `list` narrows to one list
  * (DEFAULT_LIST or a custom list id); omit it for every list combined.
  * Returns {} rather than crashing the dashboard.
+ *
+ * The CTE scopes to the time window + list filter once, then three UNION ALL
+ * branches derive the metric rows — same shape the Supabase RPC returned, so
+ * the dashboard code didn't have to change.
  */
 export async function readRange(
   from: string | null,
@@ -91,18 +89,31 @@ export async function readRange(
   try {
     const fromTs = (from ? dayStart(from) : new Date(0)).toISOString();
     const toTs = nextDayStart(to).toISOString();
+    const listFilter = list ?? null;
 
-    const { data, error } = await supabase().rpc("link_metrics", {
-      from_ts: fromTs,
-      to_ts: toTs,
-      // Only sent when filtering, so "all lists" keeps working against the
-      // pre-migration two-argument function.
-      ...(list ? { _list: list } : {}),
-    });
-    if (error) throw error;
+    const { rows } = await query<{ metric: string; count: string }>(
+      `
+      WITH e AS (
+        SELECT kind, link_id, first_visit
+        FROM link_events
+        WHERE created_at >= $1 AND created_at < $2
+          AND ($3::text IS NULL OR COALESCE(list_id, 'default') = $3)
+      )
+      SELECT 'visits'::text AS metric, COUNT(*)::bigint AS count
+      FROM e WHERE kind = 'visit'
+      UNION ALL
+      SELECT 'visitors', COUNT(*)
+      FROM e WHERE kind = 'visit' AND first_visit
+      UNION ALL
+      SELECT 'click:' || link_id, COUNT(*)
+      FROM e WHERE kind = 'click' AND link_id IS NOT NULL
+      GROUP BY link_id
+      `,
+      [fromTs, toTs, listFilter],
+    );
 
     const totals: Counters = {};
-    for (const row of (data ?? []) as { metric: string; count: number }[]) {
+    for (const row of rows) {
       totals[row.metric] = Number(row.count) || 0;
     }
     return totals;

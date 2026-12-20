@@ -1,6 +1,6 @@
 import "server-only";
 import { NextRequest, NextResponse } from "next/server";
-import { isSupabaseConfigured } from "app/lib/supabase";
+import { isDbConfigured } from "app/lib/db";
 import { readConfigForUpdate } from "app/lib/links-store";
 import { bearerMatches, findShortLink, shortLinkUrl } from "app/lib/short-links";
 
@@ -17,7 +17,7 @@ export function guard(request: NextRequest): NextResponse | null {
       { status: 401, headers: { "WWW-Authenticate": "Bearer" } },
     );
   }
-  if (!isSupabaseConfigured()) {
+  if (!isDbConfigured()) {
     return NextResponse.json({ error: "Links backend is not configured" }, { status: 503 });
   }
   return null;

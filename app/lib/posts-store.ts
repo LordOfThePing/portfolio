@@ -1,6 +1,6 @@
 import "server-only";
 import crypto from "node:crypto";
-import { describeError, supabase } from "./supabase";
+import { describeError, query } from "./db";
 import {
   POST_LIMITS,
   slugify,
@@ -54,6 +54,19 @@ function toPublic(post: BlogPost): Omit<BlogPost, "token"> {
   return rest;
 }
 
+/**
+ * Timestamps come back from pg as Date objects; the rest of the app expects
+ * ISO strings, so normalize here once.
+ */
+function iso(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return String(value ?? "");
+}
+function isoOrNull(value: unknown): string | null {
+  if (value == null) return null;
+  return iso(value);
+}
+
 /** Map a raw DB row to our typed shape. */
 function rowToPost(row: Record<string, unknown>): BlogPost {
   return {
@@ -64,9 +77,9 @@ function rowToPost(row: Record<string, unknown>): BlogPost {
     visibility: (row.visibility === "private" ? "private" : "public"),
     token: String(row.token ?? ""),
     bodyMd: String(row.body_md ?? ""),
-    publishedAt: row.published_at ? String(row.published_at) : null,
-    createdAt: String(row.created_at ?? ""),
-    updatedAt: String(row.updated_at ?? ""),
+    publishedAt: isoOrNull(row.published_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
   };
 }
 
@@ -104,53 +117,66 @@ export function validateDraft(input: unknown): { draft: PostDraft; errors: strin
 export async function listPublicPosts(): Promise<
   { id: number; slug: string; title: string; excerpt: string; publishedAt: string }[]
 > {
-  const { data, error } = await supabase()
-    .from(TABLE)
-    .select("id, slug, title, excerpt, published_at")
-    .eq("visibility", "public")
-    .not("published_at", "is", null)
-    .order("published_at", { ascending: false })
-    .limit(POST_LIMITS.list);
-  if (error) throw new Error(describeError(error));
-  return (data ?? []).map((row) => ({
-    id: Number(row.id),
-    slug: String(row.slug),
-    title: String(row.title),
-    excerpt: String(row.excerpt ?? ""),
-    publishedAt: String(row.published_at),
-  }));
+  try {
+    const { rows } = await query(
+      `
+      SELECT id, slug, title, excerpt, published_at
+      FROM ${TABLE}
+      WHERE visibility = 'public' AND published_at IS NOT NULL
+      ORDER BY published_at DESC
+      LIMIT $1
+      `,
+      [POST_LIMITS.list],
+    );
+    return rows.map((row) => ({
+      id: Number(row.id),
+      slug: String(row.slug),
+      title: String(row.title),
+      excerpt: String(row.excerpt ?? ""),
+      publishedAt: iso(row.published_at),
+    }));
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 /** Public post full body by slug, or null. Token is never returned. */
 export async function getPublicPostBySlug(
   slug: string,
 ): Promise<(Omit<BlogPost, "token"> & { token: null }) | null> {
-  const { data, error } = await supabase()
-    .from(TABLE)
-    .select("*")
-    .eq("slug", slug)
-    .eq("visibility", "public")
-    .not("published_at", "is", null)
-    .maybeSingle();
-  if (error) throw new Error(describeError(error));
-  if (!data) return null;
-  const post = rowToPost(data);
-  return { ...toPublic(post), token: null };
+  try {
+    const { rows } = await query(
+      `
+      SELECT * FROM ${TABLE}
+      WHERE slug = $1 AND visibility = 'public' AND published_at IS NOT NULL
+      LIMIT 1
+      `,
+      [slug],
+    );
+    if (!rows[0]) return null;
+    const post = rowToPost(rows[0]);
+    return { ...toPublic(post), token: null };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 /** Any post whose share token matches — public OR private. Used for /blog/p/<token>. */
-export async function getPostByToken(
-  token: string,
-): Promise<BlogPost | null> {
-  const { data, error } = await supabase()
-    .from(TABLE)
-    .select("*")
-    .eq("token", token)
-    .not("published_at", "is", null)
-    .maybeSingle();
-  if (error) throw new Error(describeError(error));
-  if (!data) return null;
-  return rowToPost(data);
+export async function getPostByToken(token: string): Promise<BlogPost | null> {
+  try {
+    const { rows } = await query(
+      `
+      SELECT * FROM ${TABLE}
+      WHERE token = $1 AND published_at IS NOT NULL
+      LIMIT 1
+      `,
+      [token],
+    );
+    if (!rows[0]) return null;
+    return rowToPost(rows[0]);
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -162,75 +188,91 @@ export async function getPostByToken(
 export async function listAllPosts(): Promise<
   { id: number; slug: string; title: string; excerpt: string; visibility: PostVisibility; publishedAt: string | null; token: string }[]
 > {
-  const { data, error } = await supabase()
-    .from(TABLE)
-    .select("id, slug, title, excerpt, visibility, published_at, token")
-    .order("created_at", { ascending: false })
-    .limit(POST_LIMITS.list);
-  if (error) throw new Error(describeError(error));
-  return (data ?? []).map((row) => ({
-    id: Number(row.id),
-    slug: String(row.slug),
-    title: String(row.title),
-    excerpt: String(row.excerpt ?? ""),
-    visibility: row.visibility === "private" ? "private" : "public",
-    publishedAt: row.published_at ? String(row.published_at) : null,
-    token: String(row.token ?? ""),
-  }));
+  try {
+    const { rows } = await query(
+      `
+      SELECT id, slug, title, excerpt, visibility, published_at, token
+      FROM ${TABLE}
+      ORDER BY created_at DESC
+      LIMIT $1
+      `,
+      [POST_LIMITS.list],
+    );
+    return rows.map((row) => ({
+      id: Number(row.id),
+      slug: String(row.slug),
+      title: String(row.title),
+      excerpt: String(row.excerpt ?? ""),
+      visibility: row.visibility === "private" ? "private" : "public",
+      publishedAt: isoOrNull(row.published_at),
+      token: String(row.token ?? ""),
+    }));
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 /** A single post by id for editing, or null. */
 export async function getPostById(id: number): Promise<BlogPost | null> {
-  const { data, error } = await supabase()
-    .from(TABLE)
-    .select("*")
-    .eq("id", id)
-    .maybeSingle();
-  if (error) throw new Error(describeError(error));
-  if (!data) return null;
-  return rowToPost(data);
+  try {
+    const { rows } = await query(
+      `SELECT * FROM ${TABLE} WHERE id = $1 LIMIT 1`,
+      [id],
+    );
+    if (!rows[0]) return null;
+    return rowToPost(rows[0]);
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 /** Insert a new post (publishes immediately). */
 export async function insertPost(draft: PostDraft): Promise<BlogPost> {
-  const { data, error } = await supabase()
-    .from(TABLE)
-    .insert({
-      slug: draft.slug,
-      title: draft.title,
-      excerpt: draft.excerpt,
-      visibility: draft.visibility,
-      token: newToken(),
-      body_md: draft.bodyMd,
-      published_at: new Date().toISOString(),
-    })
-    .select("*")
-    .single();
-  if (error) throw new Error(describeError(error));
-  return rowToPost(data!);
+  try {
+    const { rows } = await query(
+      `
+      INSERT INTO ${TABLE}
+        (slug, title, excerpt, visibility, token, body_md, published_at)
+      VALUES ($1, $2, $3, $4, $5, $6, now())
+      RETURNING *
+      `,
+      [
+        draft.slug,
+        draft.title,
+        draft.excerpt,
+        draft.visibility,
+        newToken(),
+        draft.bodyMd,
+      ],
+    );
+    return rowToPost(rows[0]!);
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 export async function updatePost(id: number, draft: PostDraft): Promise<void> {
-  const { error } = await supabase()
-    .from(TABLE)
-    .update({
-      slug: draft.slug,
-      title: draft.title,
-      excerpt: draft.excerpt,
-      visibility: draft.visibility,
-      body_md: draft.bodyMd,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", id);
-  if (error) throw new Error(describeError(error));
+  try {
+    await query(
+      `
+      UPDATE ${TABLE}
+      SET slug = $1, title = $2, excerpt = $3, visibility = $4,
+          body_md = $5, updated_at = now()
+      WHERE id = $6
+      `,
+      [draft.slug, draft.title, draft.excerpt, draft.visibility, draft.bodyMd, id],
+    );
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 export async function deletePost(id: number): Promise<void> {
-  const { error } = await supabase()
-    .from(TABLE)
-    .delete()
-    .eq("id", id);
-  if (error) throw new Error(describeError(error));
+  try {
+    await query(`DELETE FROM ${TABLE} WHERE id = $1`, [id]);
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 /** True only if the slug is taken by ANOTHER post (the one with `exceptId` excluded). */
@@ -238,9 +280,15 @@ export async function slugTaken(
   slug: string,
   exceptId: number | null = null,
 ): Promise<boolean> {
-  let q = supabase().from(TABLE).select("id").eq("slug", slug);
-  if (exceptId !== null) q = q.neq("id", exceptId);
-  const { data, error } = await q.maybeSingle();
-  if (error) throw new Error(describeError(error));
-  return Boolean(data);
+  try {
+    const { rows } = await query(
+      exceptId === null
+        ? `SELECT 1 FROM ${TABLE} WHERE slug = $1 LIMIT 1`
+        : `SELECT 1 FROM ${TABLE} WHERE slug = $1 AND id <> $2 LIMIT 1`,
+      exceptId === null ? [slug] : [slug, exceptId],
+    );
+    return rows.length > 0;
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }

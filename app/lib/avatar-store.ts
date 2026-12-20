@@ -1,16 +1,20 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { describeError, supabase } from "./supabase";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 /**
- * Profile photos for /links and custom lists, uploaded from /admin/config into
- * the public Supabase Storage bucket `avatars` (created by supabase/schema.sql).
+ * Profile photos for /links and custom lists, uploaded from /admin/config.
+ *
+ * Files land in `AVATAR_DIR` on the host (bind-mounted into the app container).
+ * They're served back at `${AVATAR_PUBLIC_BASE}/<uuid>.<ext>` by the
+ * `app/avatars/[name]/route.ts` route handler — not a separate web server, so
+ * the whole backend stays behind one Cloudflare Tunnel.
  *
  * The editor crops and re-encodes to a 512px square before sending, so real
  * uploads are ~50–150 KB; the cap here is only a backstop.
  */
 
-const BUCKET = "avatars";
 const MAX_BYTES = 1024 * 1024;
 
 /**
@@ -23,6 +27,21 @@ const EXTENSIONS: Record<string, string> = {
   "image/webp": "webp",
 };
 
+/**
+ * Where the uuid.<ext> files live on disk. Defaults to a repo-local path so
+ * `next dev` on a laptop just works without extra env setup.
+ */
+const avatarDir = (): string =>
+  process.env.AVATAR_DIR?.trim() || path.join(process.cwd(), ".avatars");
+
+/**
+ * URL prefix the browser hits. Defaults to the sibling route handler
+ * (`/avatars/<name>`) — same origin, no CORS to worry about. Override with
+ * AVATAR_PUBLIC_BASE if you ever want a CDN in front.
+ */
+const avatarPublicBase = (): string =>
+  process.env.AVATAR_PUBLIC_BASE?.trim().replace(/\/+$/, "") || "/avatars";
+
 /** Returns the public URL. Throws a readable message on any failure. */
 export async function uploadAvatar(file: File): Promise<string> {
   const extension = EXTENSIONS[file.type];
@@ -32,15 +51,16 @@ export async function uploadAvatar(file: File): Promise<string> {
 
   // A fresh name per upload: no overwrite races, and browsers/CDNs never serve
   // a stale cached photo after a change.
-  const path = `${randomUUID()}.${extension}`;
-  const storage = supabase().storage.from(BUCKET);
+  const name = `${randomUUID()}.${extension}`;
+  const dir = avatarDir();
+  const dest = path.join(dir, name);
 
-  const { error } = await storage.upload(path, file, {
-    contentType: file.type,
-    cacheControl: "31536000",
-    upsert: false,
-  });
-  if (error) throw new Error(describeError(error));
+  const bytes = Buffer.from(await file.arrayBuffer());
 
-  return storage.getPublicUrl(path).data.publicUrl;
+  // First call on a fresh deploy can land before the volume has the dir — make
+  // it idempotently so one failed upload doesn't block the next.
+  await mkdir(dir, { recursive: true });
+  await writeFile(dest, bytes);
+
+  return `${avatarPublicBase()}/${name}`;
 }
