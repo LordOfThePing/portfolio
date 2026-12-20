@@ -6,7 +6,7 @@
 #
 #   docker build -f deploy/Dockerfile -t portfolio-app .
 
-ARG NODE_VERSION=22.11.0
+ARG NODE_VERSION=22.14.0
 
 # ---- deps -------------------------------------------------------------------
 # Install ALL dependencies (including devDeps) — the build step needs TypeScript.
