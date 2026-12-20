@@ -12,7 +12,11 @@ ARG NODE_VERSION=22.11.0
 # Install ALL dependencies (including devDeps) — the build step needs TypeScript.
 FROM node:${NODE_VERSION}-alpine AS deps
 
-RUN corepack enable
+# corepack in Node 22.11 ships a trusted-keys set that doesn't match newer pnpm
+# release signatures — the install dies with "Cannot find matching keyid". Skip
+# corepack and install the exact local pnpm version via npm instead; same end
+# result, deterministic across image rebuilds.
+RUN npm install -g pnpm@11.22.0
 
 WORKDIR /app
 
@@ -24,7 +28,11 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 # ---- builder ----------------------------------------------------------------
 FROM node:${NODE_VERSION}-alpine AS builder
 
-RUN corepack enable
+# corepack in Node 22.11 ships a trusted-keys set that doesn't match newer pnpm
+# release signatures — the install dies with "Cannot find matching keyid". Skip
+# corepack and install the exact local pnpm version via npm instead; same end
+# result, deterministic across image rebuilds.
+RUN npm install -g pnpm@11.22.0
 
 WORKDIR /app
 
