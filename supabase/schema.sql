@@ -115,14 +115,24 @@ $$;
 alter table public.blog_posts enable row level security;
 
 -- ============================================================================
---  6) Profile photos uploaded from /admin/config (Default and custom lists).
---     Public bucket: a photo is readable by URL (it's on /links anyway). Writes
---     only happen server-side with the service role — no storage policies grant
---     anon/authenticated writes, so the public key can't upload or delete.
+--  6) Profile photos (DEPRECATED — Supabase Storage bucket).
 -- ============================================================================
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('avatars', 'avatars', true, 1048576, array['image/jpeg', 'image/png', 'image/webp'])
-on conflict (id) do update
-  set public             = excluded.public,
-      file_size_limit    = excluded.file_size_limit,
-      allowed_mime_types = excluded.allowed_mime_types;
+--
+--  Avatars now live on the app server's filesystem, served by the Next.js
+--  route handler at /avatars/<name>. See app/lib/avatar-store.ts and
+--  app/avatars/[name]/route.ts. No DB object is needed.
+--
+--  The block below creates a Supabase Storage bucket and is only useful when
+--  this file is applied against the original Supabase project. It's wrapped in
+--  a guard so a plain-Postgres init won't error out on the missing schema.
+do $$
+begin
+  if exists (select 1 from pg_namespace where nspname = 'storage') then
+    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+    values ('avatars', 'avatars', true, 1048576, array['image/jpeg', 'image/png', 'image/webp'])
+    on conflict (id) do update
+      set public             = excluded.public,
+          file_size_limit    = excluded.file_size_limit,
+          allowed_mime_types = excluded.allowed_mime_types;
+  end if;
+end $$;
