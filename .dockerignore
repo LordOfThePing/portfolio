@@ -1,0 +1,17 @@
+# Keep the build context small so `docker build` doesn't ship the whole
+# node_modules tree into the daemon.
+.git
+.gitignore
+node_modules
+.next
+.avatars
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+pnpm-store
+coverage
+tsconfig.tsbuildinfo
+portfolio
+whatsapp-review-demo

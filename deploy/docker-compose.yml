@@ -1,0 +1,77 @@
+# docker-compose stack for the portfolio project on Hetzner.
+#
+# Three containers on one internal network:
+#   - postgres:    data store (link_events, link_config, blog_posts)
+#   - app:         Next.js standalone server
+#   - cloudflared: outbound Cloudflare Tunnel — only ingress into the stack
+#
+# No ports are published to the host. External traffic arrives via the tunnel
+# on cloudflared, which proxies to app:3000 inside the `internal` network.
+# Postgres is reachable only from app (never from the host, never from the
+# tunnel).
+#
+# Secrets come from a .env file sitting next to this compose (NOT in git).
+# See .env.example for the required variables.
+
+name: portfolio
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Schema is applied by the Postgres entrypoint the first time the volume
+      # is empty. Safe to re-run manually later: everything in schema.sql is
+      # guarded by `if not exists` / `or replace`.
+      - ../supabase/schema.sql:/docker-entrypoint-initdb.d/00-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: portfolio-app:latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ADMIN_USER: ${ADMIN_USER}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      ADMIN_SECRET: ${ADMIN_SECRET}
+      LINKS_API_TOKEN: ${LINKS_API_TOKEN}
+      # Where uploadAvatar writes and /avatars/[name] reads. Container-local
+      # path; the named volume below is what makes it survive restarts.
+      AVATAR_DIR: /avatars
+      # Served back by the same Next.js app at this path — no CDN rewrite
+      # needed since everything's one origin.
+      AVATAR_PUBLIC_BASE: /avatars
+    volumes:
+      - avatars:/avatars
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [internal]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on: [app]
+    networks: [internal]
+
+volumes:
+  pgdata:
+  avatars:
+
+networks:
+  internal:
+    driver: bridge
