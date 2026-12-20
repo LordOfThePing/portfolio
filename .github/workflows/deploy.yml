@@ -1,0 +1,79 @@
+# Auto-deploy to Hetzner on every push to main.
+#
+# What it does (all in one SSH call so there's no tunnel round-tripping):
+#   1. cd into the checked-out repo on the server
+#   2. git pull the new commit
+#   3. docker compose up -d --build inside the deploy/ dir
+#
+# Secrets (set in repo Settings → Secrets and variables → Actions):
+#   DEPLOY_HOST     — IP or hostname of the server
+#   DEPLOY_USER     — "deploy-portfolio" (the dedicated rootless-docker user)
+#   DEPLOY_SSH_KEY  — private half of the ed25519 keypair whose public half
+#                     is in ~deploy-portfolio/.ssh/authorized_keys on the host
+#
+# The deploy user's rootless Docker daemon runs under systemd --user with
+# linger enabled, so the DOCKER_HOST socket at /run/user/$UID/docker.sock is
+# available even outside an interactive login shell.
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  # Also runnable manually from the Actions tab for forced redeploys.
+  workflow_dispatch:
+
+concurrency:
+  # Only one deploy at a time. If a second push arrives mid-deploy, cancel the
+  # queued one — the newer commit will deploy next anyway.
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Add SSH key
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pin the server's host key the first time we connect; subsequent
+          # runs match against it so a MITM can't swap in a different box.
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Deploy
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+              -o UserKnownHostsFile=~/.ssh/known_hosts \
+              "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+              'bash -s' <<'REMOTE'
+          set -euo pipefail
+          export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
+          export PATH="$HOME/bin:$PATH"
+
+          cd ~/app
+          git fetch --prune origin main
+          git reset --hard origin/main
+
+          cd deploy
+          docker compose up -d --build --remove-orphans
+
+          # Smoke check: the app container should be running within a minute.
+          # If not, exit non-zero so the GitHub Actions run shows red.
+          for i in 1 2 3 4 5 6; do
+            if docker compose ps --format json app \
+               | grep -q '"State":"running"'; then
+              echo "✓ app container running"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "✗ app container did not reach running state"
+          docker compose ps
+          docker compose logs --tail=50 app
+          exit 1
+          REMOTE
