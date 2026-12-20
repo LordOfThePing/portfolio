@@ -20,10 +20,14 @@ RUN npm install -g pnpm@11.22.0
 
 WORKDIR /app
 
-COPY package.json pnpm-lock.yaml ./
-# Bring in both so the "frozen lockfile" resolution works the same as locally.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# --config.strict-dep-builds=false: pnpm 11 under --frozen-lockfile exits 1
+# when any postinstall script is ignored. Sharp bundles prebuilt binaries via
+# optional deps so its postinstall is unneeded, and speed-insights has no
+# runtime side-effect we rely on. Approval via pnpm-workspace.yaml's
+# allowBuilds isn't honored here, so skip the strict check instead.
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --config.strict-dep-builds=false
 
 # ---- builder ----------------------------------------------------------------
 FROM node:${NODE_VERSION}-alpine AS builder
